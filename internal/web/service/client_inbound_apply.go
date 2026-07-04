@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -17,6 +18,16 @@ import (
 
 	"gorm.io/gorm"
 )
+
+func sameClientConfigExceptUpdatedAt(a, b map[string]any) bool {
+	aa := maps.Clone(a)
+	bb := maps.Clone(b)
+	delete(aa, "updated_at")
+	delete(bb, "updated_at")
+	an, aerr := json.Marshal(aa)
+	bn, berr := json.Marshal(bb)
+	return aerr == nil && berr == nil && string(an) == string(bn)
+}
 
 // delInboundClients removes several clients from a single inbound in one pass:
 // one settings rewrite, one runtime sweep, one Save and one SyncInbound for the
@@ -203,6 +214,8 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		} else if nodePush {
 			if err1 := nodeRt.DeleteUser(context.Background(), oldInbound, t.email); err1 != nil {
 				logger.Warning("Error in deleting client on", nodeRt.Name(), ":", err1)
+			} else if r, ok := nodeRt.(interface{ RecordPushedInbound(*model.Inbound) }); ok {
+				r.RecordPushedInbound(oldInbound)
 			}
 		}
 	}
@@ -564,11 +577,17 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	}
 	settingsClients, _ := oldSettings["clients"].([]any)
 	var preservedCreated any
+	var preservedUpdated any
 	var preservedSubID string
+	var oldClientMap map[string]any
 	if clientIndex >= 0 && clientIndex < len(settingsClients) {
 		if oldMap, ok := settingsClients[clientIndex].(map[string]any); ok {
+			oldClientMap = oldMap
 			if v, ok2 := oldMap["created_at"]; ok2 {
 				preservedCreated = v
+			}
+			if v, ok2 := oldMap["updated_at"]; ok2 {
+				preservedUpdated = v
 			}
 			preservedSubID, _ = oldMap["subId"].(string)
 		}
@@ -579,7 +598,6 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				preservedCreated = time.Now().Unix() * 1000
 			}
 			newMap["created_at"] = preservedCreated
-			newMap["updated_at"] = time.Now().Unix() * 1000
 			newSub, _ := newMap["subId"].(string)
 			if strings.TrimSpace(newSub) == "" {
 				if strings.TrimSpace(preservedSubID) != "" {
@@ -598,6 +616,15 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				if clients[0].KeepAlive > 0 {
 					newMap["keepAlive"] = clients[0].KeepAlive
 				}
+			}
+			if oldClientMap != nil && sameClientConfigExceptUpdatedAt(oldClientMap, newMap) {
+				if preservedUpdated != nil {
+					newMap["updated_at"] = preservedUpdated
+				} else {
+					delete(newMap, "updated_at")
+				}
+			} else {
+				newMap["updated_at"] = time.Now().Unix() * 1000
 			}
 			interfaceClients[0] = newMap
 		}
@@ -628,6 +655,10 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	newSettings, err := json.MarshalIndent(oldSettings, "", "  ")
 	if err != nil {
 		return false, err
+	}
+
+	if string(newSettings) == oldInbound.Settings {
+		return false, nil
 	}
 
 	oldInbound.Settings = string(newSettings)
@@ -768,6 +799,8 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 		} else if push {
 			if err1 := rt.UpdateUser(context.Background(), oldInbound, oldEmail, clients[0]); err1 != nil {
 				logger.Warning("Error in updating client on", rt.Name(), ":", err1)
+			} else if r, ok := rt.(interface{ RecordPushedInbound(*model.Inbound) }); ok {
+				r.RecordPushedInbound(oldInbound)
 			}
 		}
 	} else {
@@ -922,6 +955,8 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			if push {
 				if err1 := rt.DeleteUser(context.Background(), oldInbound, email); err1 != nil {
 					logger.Warning("Error in deleting client on", rt.Name(), ":", err1)
+				} else if r, ok := rt.(interface{ RecordPushedInbound(*model.Inbound) }); ok {
+					r.RecordPushedInbound(oldInbound)
 				}
 			}
 		}

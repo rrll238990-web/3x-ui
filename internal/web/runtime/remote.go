@@ -407,6 +407,7 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 			r.cacheSet(created.Tag, created.Id)
 		}
 	}
+	r.RecordPushedInbound(ib)
 	return nil
 }
 
@@ -436,6 +437,7 @@ func (r *Remote) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound)
 		r.cacheDel(oldIb.Tag)
 	}
 	r.cacheSet(newIb.Tag, id)
+	r.RecordPushedInbound(newIb)
 	return nil
 }
 
@@ -461,6 +463,14 @@ func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, exists
 	r.pushedFP[ib.Tag] = fp
 	r.mu.Unlock()
 	return true, nil
+}
+
+// RecordPushedInbound explicitly stamps the inbound fingerprint after a multi-client
+// edit or bulk operation.
+func (r *Remote) RecordPushedInbound(ib *model.Inbound) {
+	r.mu.Lock()
+	r.pushedFP[ib.Tag] = wireFingerprint(wireInbound(ib, r.node.Id))
+	r.mu.Unlock()
 }
 
 // wireFingerprint hashes a wire payload so an unchanged inbound is cheap to detect.
@@ -489,6 +499,7 @@ func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.
 	if _, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload); err != nil {
 		return err
 	}
+	r.RecordPushedInbound(ib)
 	return nil
 }
 
@@ -507,9 +518,11 @@ func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string
 	_, err = r.do(ctx, http.MethodPost,
 		"panel/api/clients/"+url.PathEscape(email)+"/detach", body)
 	if err == nil {
+		r.RecordPushedInbound(ib)
 		return nil
 	}
 	if strings.Contains(strings.ToLower(err.Error()), "not found") {
+		r.RecordPushedInbound(ib)
 		return nil
 	}
 	return err
@@ -528,6 +541,7 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	if _, err := r.do(ctx, http.MethodPost, path, payload); err != nil {
 		return err
 	}
+	r.RecordPushedInbound(ib)
 	return nil
 }
 
